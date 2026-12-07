@@ -74,10 +74,10 @@ oci iam region list    # 能返回数据就说明鉴权通了
 Always Free 的 VCN 免费，但**不建就开不了有公网 IP 的实例**。
 
 ```bash
-./scripts/setup-network.sh
+bin/net-up.sh
 ```
 
-脚本是幂等的，重复跑不会重复创建。它会做：
+脚本是幂等的，重复跑不会重复创建（返回 `created` / `reused` 两个数组，一眼看出哪些是新建的）。它会做：
 
 ```
 VCN (10.0.0.0/16)

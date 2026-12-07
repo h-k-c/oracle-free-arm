@@ -12,18 +12,24 @@ Create the instance in a different availability domain or try again later.
 ## 策略
 
 ```bash
-./scripts/grab-arm.sh
+bin/poll.sh --ramp --max-minutes 30
 ```
 
-行为：
+行为（`poll.sh` + `try-launch.sh`）：
 
 ```
 每轮发 1 个请求（不是一轮发 4 个）
-规格轮换：4C24G → 3C18G → 2C12G → 1C6G → 回到 4C24G
-正常间隔：300 秒
-遇 429（TooManyRequests）：退避 900 秒
-命中：写入 instance.id 并退出
-上限：24 小时
+规格轮换：4C24G → 3C18G → 2C12G → 回到 4C24G
+退避曲线：20s → 40s → 80s → … → 600s 封顶
+遇 429（TooManyRequests）：强制 900s，并回退到阶梯顶端重排
+命中：写 state.json 并退出
+上限：--max-minutes 控制（默认 30）
+```
+
+想看每轮发生了什么：
+
+```bash
+bin/poll.sh --ramp --stream --max-minutes 120
 ```
 
 ## 为什么一轮只发 1 个请求
@@ -85,27 +91,26 @@ macOS（launchd）或 Linux（systemd）都行。关键是：
 
 - 崩溃自动重启
 - 输出重定向到日志文件
-- 抢到后脚本自己 exit 0，不要再拉起
+- 抢到后脚本自己 exit 0，不要再拉起（`poll.sh` 已有实例时直接跳过）
 
 ```bash
-nohup ./scripts/grab-arm.sh > /dev/null 2>&1 &
-tail -f ~/.config/oracle-free-arm/grab.log
+nohup bin/poll.sh --ramp --max-minutes 1440 > /dev/null 2>&1 &
+tail -f ~/.config/oracle-free-arm/run.log
 ```
 
 ## 抢到之后
 
+不用手敲 `oci`，一条命令拿全部：
+
 ```bash
-INSTANCE_ID=$(cat ~/.config/oracle-free-arm/instance.id)
+bin/status.sh --refresh | jq
+```
 
-oci compute instance get --instance-id "$INSTANCE_ID" \
-  --query 'data.{state:"lifecycle-state",shape:shape,ocpu:"shape-config".ocpus,mem:"shape-config"."memory-in-gbs"}'
-
-# 公网 IP
-oci compute instance list-vnics --instance-id "$INSTANCE_ID" \
-  --query 'data[0]."public-ip"'
-
-# 登录
-ssh -i ~/.ssh/oracle_free opc@<public-ip>
+```json
+{
+  "instance": {"state": "RUNNING", "spec": "2C/12G", "public_ip": "..."},
+  "ssh": {"user": "opc", "command": "ssh -i ~/.ssh/oci_free_ed25519 opc@..."}
+}
 ```
 
 Oracle Linux 默认用户是 `opc`，Ubuntu 镜像默认用户是 `ubuntu`。

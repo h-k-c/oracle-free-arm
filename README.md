@@ -88,10 +88,8 @@ references/
   05-payg.md                可选：升级 PAYG 的代价与失败处理
   06-grab.md                抢机策略与限流退避
   07-troubleshooting.md     报错对照表
-scripts/
-  setup-network.sh          旧版建网脚本（保留兼容）
-  grab-arm.sh               旧版抢机脚本（保留兼容）
-  totp.py                   无依赖的 TOTP 生成器
+  totp.py                   无依赖的 TOTP 生成器（RFC 6238 向量已验证）
+examples/
   config.example            OCI CLI 配置模板
 ```
 
@@ -163,30 +161,42 @@ openssl genrsa -out ~/.oci/oci_api_key.pem 2048
 chmod 600 ~/.oci/oci_api_key.pem
 openssl rsa -pubout -in ~/.oci/oci_api_key.pem -out ~/.oci/oci_api_key_public.pem
 
-cp scripts/config.example ~/.oci/config   # 填入 user / tenancy / fingerprint / key_file
+cp examples/config.example ~/.oci/config   # 填入 user / tenancy / fingerprint / key_file
 chmod 600 ~/.oci/config
 
 oci iam region list                        # 有输出就通了
+
+# 上面这套手工流程也可以让脚本代劳：
+bin/api-setup.sh --init                    # 生成密钥 + 打印需上传的公钥
+bin/api-setup.sh                           # 上传后验证
 ```
 
 ### 4. 建网络
 
 ```bash
-export TENANCY=ocid1.tenancy.oc1..xxxx
-./scripts/setup-network.sh
+bin/net-up.sh
 ```
+
+脚本从 `state.json` 读 tenancy/region，自己拿可用域、建 VCN/IGW/路由/子网/安全列表，全程幂等。
 
 ### 5. 抢机
 
 ```bash
-./scripts/grab-arm.sh
-tail -f ~/.config/oracle-free-arm/grab.log
+bin/poll.sh --ramp
+tail -f ~/.config/oracle-free-arm/run.log
 ```
 
-想调频率：
+想调节奏：
 
 ```bash
-INTERVAL=120 BACKOFF=900 MAX_HOURS=48 ./scripts/grab-arm.sh
+bin/poll.sh --ramp --base-delay 60 --max-delay 900 \
+             --rate-limit-delay 1800 --max-minutes 1440
+```
+
+只想固定抢 4C24G（不降级）：
+
+```bash
+bin/poll.sh --shapes VM.Standard.A1.Flex:4:24 --max-minutes 720
 ```
 
 ---

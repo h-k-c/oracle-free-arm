@@ -55,10 +55,11 @@ pip install pyotp
 python3 -c "import pyotp; print(pyotp.TOTP('YOURBASE32SECRET').now())"
 ```
 
-或者用仓库里的 `scripts/totp.py`：
+或者用仓库里零依赖的 `bin/totp.py`（不用装 pyotp）：
 
 ```bash
-python3 scripts/totp.py "XXXX XXXX XXXX XXXX"
+python3 bin/totp.py "XXXX XXXX XXXX XXXX"           # 输出当前验证码 + 剩余秒数
+python3 bin/totp.py "XXXX XXXX XXXX XXXX" --watch   # 持续刷新（Ctrl-C 退出）
 ```
 
 ## 输入验证码的坑

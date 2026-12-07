@@ -3,7 +3,7 @@
 
 用法：
     python3 totp.py "XXXX XXXX XXXX XXXX"
-    python3 totp.py "XXXX XXXX XXXX XXXX" --watch   # 每 5 秒刷新
+    python3 totp.py "XXXX XXXX XXXX XXXX" --watch   # 每秒刷新，Ctrl-C 退出
 
 无第三方依赖，只用标准库。Oracle 的 TOTP 参数是
 HMAC-SHA1 / 6 位 / 30 秒周期，这是 RFC 6238 的默认值。
