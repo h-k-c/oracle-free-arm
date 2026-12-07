@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "stage": "env_check",
+  "region": null,
+  "tenancy": null,
+  "user_ocid": null,
+  "fingerprint": null,
+  "key_file": null,
+  "ssh_key": null,
+  "vcn_id": null,
+  "internet_gateway_id": null,
+  "route_table_id": null,
+  "subnet_id": null,
+  "security_list_id": null,
+  "ad": null,
+  "image_id": null,
+  "shape": null,
+  "instance_id": null,
+  "public_ip": null,
+  "ssh_user": null,
+  "counters": {
+    "launch_attempts": 0,
+    "rate_limited": 0,
+    "shapes_tried": []
+  },
+  "completed": [],
+  "history": []
+}

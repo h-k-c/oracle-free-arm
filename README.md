@@ -70,7 +70,16 @@ Oracle 的免费额度、风控策略和页面流程会变。文档里写的内�
 ## 内容
 
 ```
-SKILL.md                    Skill 主体（给 Agent 读的流程与铁律）
+SKILL.md                    Skill 主体（决策树 + 状态机 + 人机交接协议）
+state.json                  状态模板（stage / completed / counters）
+bin/                        可执行脚本，全部输出结构化 JSON
+  lib.sh                    公共库：状态读写、JSON 输出、错误归一化
+  doctor.sh                 环境体检：出口 IP 分类、OCI CLI、配置、SSH
+  api-setup.sh              生成/验证 API 密钥，真调用一次确认可用
+  net-up.sh                 幂等建 VCN / IGW / 路由 / 子网 / 安全列表
+  try-launch.sh             发「一次」创建请求，绝不内部循环
+  poll.sh                   有节奏重试：退避 + 换规格 + 正确处理 429
+  status.sh                 一句话说清现在到哪一步
 references/
   01-environment.md         环境自查：IP、代理、浏览器
   02-signup.md              注册全流程，逐字段的坑
@@ -80,15 +89,47 @@ references/
   06-grab.md                抢机策略与限流退避
   07-troubleshooting.md     报错对照表
 scripts/
-  setup-network.sh          幂等建网脚本
-  grab-arm.sh               抢机脚本（单请求轮换 + 429 退避）
+  setup-network.sh          旧版建网脚本（保留兼容）
+  grab-arm.sh               旧版抢机脚本（保留兼容）
   totp.py                   无依赖的 TOTP 生成器
   config.example            OCI CLI 配置模板
 ```
 
+### 为什么改成 bin/ + JSON
+
+旧版脚本只打印人话，Agent 得解析自然语言才知道发生了什么。新版每个脚本都吐一行 JSON：
+
+```json
+{"ok":false,"stage":"launch_failed","error_code":"OUT_OF_CAPACITY",
+ "retryable":true,"suggestion":["try_lower_shape","wait"],"next":["poll"]}
+```
+
+Agent 只需要看 `ok` / `error_code` / `retryable` / `next` 四个字段就能决策。
+配合 `state.json`，跑一半断了重跑也不会重复建资源。
+
 ---
 
 ## 快速开始
+
+### 0. 一条命令走完（推荐）
+
+前提：已经注册好账号、装好 `oci` CLI。剩下的全自动：
+
+```bash
+cd oracle-free-arm
+
+bin/doctor.sh            # 体检：出口 IP 是不是住宅、CLI 和配置齐不齐
+bin/api-setup.sh         # API 密钥：检查并真调用验证
+bin/net-up.sh            # 组网：VCN / IGW / 路由 / 子网（幂等）
+bin/poll.sh --ramp       # 抢机：4C24 → 3C18 → 2C12 逐级降，最久 30 分钟
+bin/status.sh --refresh  # 结果：实例状态 + 公网 IP + SSH 命令
+```
+
+每一步都会打印一行 JSON，看 `next` 字段决定下一条命令。
+
+`bin/api-setup.sh` 返回 `handoff` 时说明需要人工介入（上传公钥），按里面的 `steps` 做，做完再跑一次验证。
+
+下面 1~5 是同样的流程，但写给人看，解释每一步在干什么。
 
 ### 1. 环境自查（**最重要**）
 
