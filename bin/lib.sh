@@ -123,16 +123,19 @@ log_line() {
 # normalize_error <原始 stderr/stdout>  → 输出错误码
 normalize_error() {
   local raw="$1"
+  # 顺序很重要：NotFound 必须在 NotAuthorized 之前判。
+  # NotAuthorizedOrNotFound 是 OCI 的"看不到即不存在"，绝大多数情况是子网/镜像被删了，
+  # 判成 AUTH_ERROR 会让 agent 去翻密钥，白折腾一轮。
   if echo "$raw" | grep -qi "Out of host capacity\|OutOfCapacity\|Out of capacity"; then
     echo "OUT_OF_CAPACITY"
   elif echo "$raw" | grep -qi "TooManyRequests\|too many requests"; then
     echo "RATE_LIMITED"
   elif echo "$raw" | grep -qi "LimitExceeded\|QuotaExceeded\|ServiceLimit"; then
     echo "QUOTA_EXCEEDED"
+  elif echo "$raw" | grep -qi "NotFound"; then
+    echo "NOT_FOUND"
   elif echo "$raw" | grep -qi "NotAuthenticated\|NotAuthorized\|InvalidParameter.*key\|fingerprint"; then
     echo "AUTH_ERROR"
-  elif echo "$raw" | grep -qi "NotFound\|NotAuthorizedOrNotFound"; then
-    echo "NOT_FOUND"
   elif echo "$raw" | grep -qi "InvalidParameter"; then
     echo "INVALID_PARAM"
   else
@@ -159,6 +162,26 @@ is_retryable() {
     OUT_OF_CAPACITY|RATE_LIMITED|UNKNOWN) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# resolve_image_id <shape> [tenancy]  → 该形状可用的最新 Oracle Linux 镜像 OCID
+# A1.Flex 是 ARM，E2.1.Micro 是 x86 —— 镜像不通用，必须按形状分别解析。
+resolve_image_id() {
+  local shape="$1" tenancy="${2:-$(state_get tenancy)}"
+  [ -n "$tenancy" ] || { echo ""; return; }
+  oci compute image list --compartment-id "$tenancy" \
+    --operating-system "Oracle Linux" --shape "$shape" \
+    --sort-by TIMECREATED --sort-order DESC --limit 20 --output json 2>/dev/null \
+  | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin).get("data") or []
+except Exception:
+    print(""); raise SystemExit
+cand = [i for i in d if (i.get("display-name") or "").startswith("Oracle-Linux-9")]
+pool = cand or d
+print(pool[0]["id"] if pool else "")
+'
 }
 
 require_oci() {

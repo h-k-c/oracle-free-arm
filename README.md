@@ -80,6 +80,7 @@ bin/                        可执行脚本，全部输出结构化 JSON
   try-launch.sh             发「一次」创建请求，绝不内部循环
   poll.sh                   有节奏重试：退避 + 换规格 + 正确处理 429
   status.sh                 一句话说清现在到哪一步
+  totp.py                   无依赖的 TOTP 生成器（RFC 6238 向量已验证）
 references/
   01-environment.md         环境自查：IP、代理、浏览器
   02-signup.md              注册全流程，逐字段的坑
@@ -88,7 +89,6 @@ references/
   05-payg.md                可选：升级 PAYG 的代价与失败处理
   06-grab.md                抢机策略与限流退避
   07-troubleshooting.md     报错对照表
-  totp.py                   无依赖的 TOTP 生成器（RFC 6238 向量已验证）
 examples/
   config.example            OCI CLI 配置模板
 ```
@@ -198,6 +198,15 @@ bin/poll.sh --ramp --base-delay 60 --max-delay 900 \
 ```bash
 bin/poll.sh --shapes VM.Standard.A1.Flex:4:24 --max-minutes 720
 ```
+
+A1 一直没货，想兜一台 E2.1.Micro（AMD，1C1G，独立额度不占 A1 份额）先用着：
+
+```bash
+bin/poll.sh --ramp --with-micro --max-minutes 720
+```
+
+`--with-micro` 会在 4C24 → 3C18 → 2C12 之后再加一档 `VM.Standard.E2.1.Micro`，
+镜像按形状自动选 x86 版，不会拿 ARM 镜像去开。
 
 ---
 

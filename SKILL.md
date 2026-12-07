@@ -180,7 +180,9 @@ env_check ──► api_ready ──► net_ready ──► polling ──► la
 │   ├─ 退避：20s → 40s → 80s → … → 600s 封顶
 │   ├─ 换小规格：4C24 → 3C18 → 2C12（更容易抢到）
 │   ├─ 换 AD：新加坡西只有 AD-1，没法换
-│   └─ 实在抢不到 → 先开 2 台 E2.1.Micro 顶着
+│   └─ 实在抢不到 → `bin/poll.sh --ramp --with-micro`
+│      E2.1.Micro（AMD 1C1G）有独立的 2 台免费额度，不占 A1 份额。
+│      想只开它：`bin/poll.sh --shapes VM.Standard.E2.1.Micro`
 │
 ├─ RATE_LIMITED  ← 这个最容易被忽略
 │   └─ 说明前面发太快了。强制睡 900s，别缩短
@@ -237,7 +239,7 @@ env_check ──► api_ready ──► net_ready ──► polling ──► la
 | `bin/api-setup.sh` | 生成/验证 API 密钥，真调用一次确认可用 | ✅ |
 | `bin/net-up.sh` | VCN / IGW / 路由 / 子网 / 安全列表 | ✅ |
 | `bin/try-launch.sh` | 发**一次**创建请求，绝不内部循环 | 会新建实例 |
-| `bin/poll.sh` | 有节奏地反复试，处理 429 与退避 | 有实例就跳过 |
+| `bin/poll.sh` | 有节奏地反复试，处理 429 与退避（`--ramp --with-micro` 可兜 AMD） | 有实例就跳过 |
 | `bin/status.sh` | 一句话说清现在到哪一步 | ✅ |
 
 ### 常用命令

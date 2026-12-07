@@ -10,6 +10,7 @@
 # 用法：
 #   poll.sh                            # 2C12G，最久 30 分钟
 #   poll.sh --ramp                     # 4C24G → 3C18G → 2C12G 逐级降
+#   poll.sh --ramp --with-micro        # 再兜一层 E2.1.Micro（AMD，独立额度）
 #   poll.sh --max-minutes 120 --stream # 每轮打一行 JSON
 #
 # 输出：单行 JSON 汇总（--stream 时每轮一行，最后一行是 summary）
@@ -23,6 +24,7 @@ MAX_DELAY=600
 RATE_LIMIT_DELAY=900
 STREAM=false
 RAMP=false
+WITH_MICRO=false
 SHAPES=()
 
 while [ $# -gt 0 ]; do
@@ -33,6 +35,7 @@ while [ $# -gt 0 ]; do
     --rate-limit-delay) RATE_LIMIT_DELAY="$2"; shift 2 ;;
     --stream) STREAM=true; shift ;;
     --ramp)   RAMP=true; shift ;;
+    --with-micro) WITH_MICRO=true; RAMP=true; shift ;;
     --shapes) shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do SHAPES+=("$1"); shift; done ;;
     *) shift ;;
   esac
@@ -49,10 +52,14 @@ fi
 if [ ${#SHAPES[@]} -eq 0 ]; then
   if $RAMP; then
     SHAPES=("VM.Standard.A1.Flex:4:24" "VM.Standard.A1.Flex:3:18" "VM.Standard.A1.Flex:2:12")
+    # E2.1.Micro（x86，1C1G）有独立的 2 台免费额度，不占 A1 的份额。
+    # A1 一直没货时，它至少能先给你一台能用的机器。
+    $WITH_MICRO && SHAPES+=("VM.Standard.E2.1.Micro")
   else
     SHAPES=("VM.Standard.A1.Flex:2:12")
   fi
 fi
+N_SHAPES=${#SHAPES[@]}
 
 DEADLINE=$(( $(date +%s) + MAX_MINUTES * 60 ))
 round=0
@@ -67,7 +74,8 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   round=$((round + 1))
   spec="${SHAPES[$idx]}"
   IFS=':' read -r sh oc mu <<< "$spec"
-  if [ -z "$mu" ]; then mu=0; fi
+  [ -z "$oc" ] && oc=0
+  [ -z "$mu" ] && mu=0
 
   if [ "$sh" = "VM.Standard.A1.Flex" ]; then
     RES=$(bash "$SKILL_ROOT/bin/try-launch.sh" --shape "$sh" --ocpu "$oc" --mem "$mu")
@@ -79,7 +87,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
 try: print(json.load(sys.stdin).get("ok"))
 except Exception: print("False")')
 
-  $STREAM && printf '%s\n' "{\"round\":$round,\"delay_next\":$delay,\"result\":$RES}"
+  $STREAM && printf '%s\n' "{\"round\":$round,\"shape\":\"$sh\",\"result\":$RES}"
 
   if [ "$okflag" = "True" ]; then
     bash "$SKILL_ROOT/bin/status.sh" --refresh >/dev/null 2>&1 || true
@@ -89,7 +97,7 @@ round_, sh, oc, mu, res = sys.argv[1:6]
 r = json.loads(res)
 print(json.dumps({
   "ok": True, "stage": "launched", "rounds": int(round_),
-  "shape": sh, "ocpu": int(oc), "memory_gb": int(mu),
+  "shape": sh, "ocpu": int(oc) or None, "memory_gb": int(mu) or None,
   "instance_id": r.get("instance_id"),
   "next": ["status"],
 }, ensure_ascii=False))
@@ -102,8 +110,8 @@ PY
 try: print(json.load(sys.stdin).get("error_code","UNKNOWN"))
 except Exception: print("UNKNOWN")')
 
-  # 换小规格：只在 A1 阶梯里轮换
-  if $RAMP && [ "$sh" = "VM.Standard.A1.Flex" ] && [ $((idx + 1)) -lt ${#SHAPES[@]} ]; then
+  # 换规格：按阶梯往下轮换（--with-micro 时最后一档是 E2.1.Micro）
+  if $RAMP && [ $((idx + 1)) -lt "$N_SHAPES" ]; then
     idx=$((idx + 1))
   elif $RAMP; then
     idx=0   # 到底了从头再来
@@ -111,14 +119,12 @@ except Exception: print("UNKNOWN")')
 
   case "$last_code" in
     RATE_LIMITED)
+      # 租户级惩罚，这一轮就直接睡满，硬顶只会更久
       delay=$RATE_LIMIT_DELAY
-      idx=0   # 429 后退回大规格区，重新排队
+      idx=0
+      wait_now=$delay
       ;;
-    OUT_OF_CAPACITY)
-      delay=$(( delay * 2 ))
-      [ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY
-      ;;
-    QUOTA_EXCEEDED|AUTH_ERROR|NOT_FOUND|INVALID_PARAM)
+    QUOTA_EXCEEDED|AUTH_ERROR|NOT_FOUND|INVALID_PARAM|MISSING_DEP|MISSING_STATE)
       emit_json "$(python3 - "$last_code" "$round" "$RES" <<'PY'
 import json, sys
 code, round_, res = sys.argv[1:4]
@@ -133,16 +139,23 @@ PY
       exit 1
       ;;
     *)
-      delay=$(( delay * 2 ))
-      [ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY
+      # OUT_OF_CAPACITY / UNKNOWN：本轮按当前 delay 睡，睡醒再放大
+      wait_now=$delay
       ;;
   esac
 
   # 剩余时间不够就不要再睡
   remain=$(( DEADLINE - $(date +%s) ))
-  [ "$delay" -gt "$remain" ] && break
-  log_line "poll round=$round code=$last_code sleep=${delay}s"
-  sleep "$delay"
+  [ "$wait_now" -gt "$remain" ] && break
+  log_line "poll round=$round code=$last_code shape=$sh sleep=${wait_now}s"
+  sleep "$wait_now"
+
+  # 睡醒之后才放大退避 —— 这样 --base-delay 就是第一轮真实的等待秒数
+  case "$last_code" in
+    RATE_LIMITED) : ;;
+    *) delay=$(( delay * 2 ))
+       [ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY ;;
+  esac
 done
 
 state_history "poll_timeout" "rounds=$round last=$last_code"

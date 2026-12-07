@@ -26,7 +26,6 @@ if [ -z "$TENANCY" ] || [ -z "$REGION" ]; then
   exit 1
 fi
 
-q() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(d if not isinstance(d,dict) else d.get("id",""))' 2>/dev/null; }
 jq_id() { python3 -c '
 import json,sys
 try: d=json.load(sys.stdin)
@@ -94,37 +93,43 @@ state_set security_list_id "$SL_ID"
 
 # 检查 22 是否已放行，没有则整体重写 ingress 规则（保留原有 + 追加 22）
 NEED_SL=false
-oci network security-list get --security-list-id "$SL_ID" --output json 2>/dev/null > /tmp/.ofarm_sl.json
+# 用 mktemp 而不是固定路径：同一个人并发跑两次也不会互相覆盖
+SL_TMP=$(mktemp "${TMPDIR:-/tmp}/ofarm_sl.XXXXXX.json")
+oci network security-list get --security-list-id "$SL_ID" --output json 2>/dev/null > "$SL_TMP"
 if ! python3 -c '
 import json,sys
-d=json.load(open("/tmp/.ofarm_sl.json"))["data"]
+d=json.load(open(sys.argv[1]))["data"]
 for r in d["ingress-security-rules"]:
     tcp=r.get("tcp-options") or {}
     dp=tcp.get("destination-port-range") or {}
     if dp.get("min")==22: sys.exit(0)
 sys.exit(1)
-'; then
+' "$SL_TMP"; then
   NEED_SL=true
 fi
 
 if $NEED_SL; then
-  python3 - <<'PY'
-import json
-d=json.load(open("/tmp/.ofarm_sl.json"))["data"]
-rules=d["ingress-security-rules"]
+  SL_UPD=$(mktemp "${TMPDIR:-/tmp}/ofarm_sl_upd.XXXXXX.json")
+  python3 - "$SL_TMP" "$SL_UPD" <<'PY'
+import json, sys
+src, dst = sys.argv[1], sys.argv[2]
+d = json.load(open(src))["data"]
+rules = list(d.get("ingress-security-rules") or [])
 rules.append({"protocol":"6","source":"0.0.0.0/0","sourceType":"CIDR_BLOCK","isStateless":False,
               "description":"ssh","tcp-options":{"destination-port-range":{"min":22,"max":22}}})
-json.dump({"ingress-security-rules":rules,"egress-security-rules":d["egress-security-rules"]},
-          open("/tmp/.ofarm_sl_upd.json","w"))
+json.dump({"ingress-security-rules":rules,
+           "egress-security-rules":d.get("egress-security-rules") or []},
+          open(dst, "w"))
 PY
   if oci network security-list update --security-list-id "$SL_ID" \
-       --from-json file:///tmp/.ofarm_sl_upd.json --force >/dev/null 2>&1; then
+       --from-json "file://$SL_UPD" --force >/dev/null 2>&1; then
     created+=("security_list:ssh")
   else
     log_line "security list update failed"
   fi
+  rm -f "$SL_UPD"
 fi
-rm -f /tmp/.ofarm_sl.json /tmp/.ofarm_sl_upd.json
+rm -f "$SL_TMP"
 
 # ---------- 路由表：0.0.0.0/0 → IGW ----------
 RT_ID=$(oci network route-table list --compartment-id "$TENANCY" --vcn-id "$VCN_ID" \
@@ -146,9 +151,11 @@ fi
 SUBNET_ID=$(oci network subnet list --compartment-id "$TENANCY" --vcn-id "$VCN_ID" \
             --query "data[?\"display-name\"=='$SUBNET_NAME'].id | [0]" --raw-output 2>/dev/null)
 if [ -z "$SUBNET_ID" ] || [ "$SUBNET_ID" = "null" ]; then
+  # 不传 --availability-domain → 建的是 regional subnet，实例可以落到任意 AD，
+  # 后面某个 AD 没货时不用重建子网。（旧的 AD 级子网仍然兼容，只是没法换 AD。）
   SUBNET_ID=$(oci network subnet create --compartment-id "$TENANCY" --vcn-id "$VCN_ID" \
     --cidr-block "$SUBNET_CIDR" --display-name "$SUBNET_NAME" --dns-label "ocifree" \
-    --availability-domain "$AD" --route-table-id "$RT_ID" --security-list-ids "[\"$SL_ID\"]" \
+    --route-table-id "$RT_ID" --security-list-ids "[\"$SL_ID\"]" \
     --wait-for-state AVAILABLE --query 'data.id' --raw-output 2>&1) || SUBNET_ID=""
   if [ -z "$SUBNET_ID" ] || [ "$SUBNET_ID" = "null" ]; then
     emit_error "SUBNET_CREATE_FAILED" "创建子网失败" '["check_cidr","check_ad"]'
@@ -160,20 +167,19 @@ else
 fi
 state_set subnet_id "$SUBNET_ID"
 
-# ---------- 镜像（Oracle Linux ARM 最新） ----------
+# ---------- 镜像 ----------
+# ARM（A1.Flex）和 x86（E2.1.Micro）镜像不通用，两个都先解析好存进 state，
+# 抢机阶段就不用再查一次，也不会出现"拿 ARM 镜像去开 x86 实例"的 INVALID_PARAM。
 IMAGE_ID=$(state_get image_id)
 if [ -z "$IMAGE_ID" ]; then
-  IMAGE_ID=$(oci compute image list --compartment-id "$TENANCY" \
-    --operating-system "Oracle Linux" --shape "VM.Standard.A1.Flex" \
-    --sort-by TIMECREATED --sort-order DESC --limit 20 --output json 2>/dev/null \
-    | python3 -c '
-import json,sys
-try: d=json.load(sys.stdin)["data"]
-except Exception: print(""); raise SystemExit
-cand=[i for i in d if (i.get("display-name") or "").startswith("Oracle-Linux-9")]
-print(cand[0]["id"] if cand else (d[0]["id"] if d else ""))
-')
+  IMAGE_ID=$(resolve_image_id "VM.Standard.A1.Flex" "$TENANCY")
   [ -n "$IMAGE_ID" ] && state_set image_id "$IMAGE_ID"
+fi
+
+IMAGE_ID_X86=$(state_get image_id_x86)
+if [ -z "$IMAGE_ID_X86" ]; then
+  IMAGE_ID_X86=$(resolve_image_id "VM.Standard.E2.1.Micro" "$TENANCY")
+  [ -n "$IMAGE_ID_X86" ] && state_set image_id_x86 "$IMAGE_ID_X86"
 fi
 
 # ---------- 完成 ----------
@@ -181,10 +187,10 @@ state_mark_done net_up
 state_set stage net_ready
 state_history "net_up" "created=$(IFS=,; echo "${created[*]:-none}")"
 
-emit_json "$(python3 - "$REGION" "$AD" "$VCN_ID" "$SUBNET_ID" "$SL_ID" "$IMAGE_ID" \
+emit_json "$(python3 - "$REGION" "$AD" "$VCN_ID" "$SUBNET_ID" "$SL_ID" "$IMAGE_ID" "$IMAGE_ID_X86" \
   "$(IFS=,; echo "${created[*]:-}")" "$(IFS=,; echo "${reused[*]:-}")" <<'PY'
 import json, sys
-(region, ad, vcn, subnet, sl, image, created, reused) = sys.argv[1:9]
+(region, ad, vcn, subnet, sl, image, image_x86, created, reused) = sys.argv[1:10]
 print(json.dumps({
   "ok": True,
   "stage": "net_ready",
@@ -194,6 +200,7 @@ print(json.dumps({
   "subnet_id": subnet,
   "security_list_id": sl,
   "image_id": image or None,
+  "image_id_x86": image_x86 or None,
   "created": [x for x in created.split(",") if x],
   "reused": [x for x in reused.split(",") if x],
   "next": ["try_launch"],

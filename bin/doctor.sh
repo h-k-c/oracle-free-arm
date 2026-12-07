@@ -65,7 +65,8 @@ if [ -n "$proxy_env" ]; then
   local_host=$(printf '%s' "$proxy_env" | sed -E 's|^[a-z]+://||; s|/.*$||; s|.*@||')
   ph=${local_host%%:*}; pp=${local_host##*:}
   [ "$pp" = "$ph" ] && pp=80
-  if nc -z -G 3 "$ph" "$pp" >/dev/null 2>&1; then proxy_reachable=true; fi
+  # -w 在 BSD nc 和 GNU netcat 上都表示超时；-G 只有 BSD（macOS）认，别用
+  if nc -z -w 3 "$ph" "$pp" >/dev/null 2>&1; then proxy_reachable=true; fi
 fi
 
 # ---------- 出口 IP 归属 ----------
@@ -133,9 +134,13 @@ state_set stage env_check
 state_history "doctor" "egress=$egress_class ip=$ip mode=$IP_MODE"
 
 # ---------- 输出 ----------
+# bash 3.2（macOS 自带）在 set -u 下对空数组展开很挑剔，先拼成字符串再传
+blocking_raw=""; [ ${#blocking[@]} -gt 0 ] && blocking_raw=$(printf '%s\n' "${blocking[@]}")
+next_raw="";     [ ${#next[@]} -gt 0 ]     && next_raw=$(printf '%s\n' "${next[@]}")
+
 python3 - "$oci_ok" "$oci_version" "$cfg_ok" "$cfg_tenancy" "$cfg_region" "$cfg_fingerprint" "$ssh_ok" "$ssh_path" \
          "$proxy_env" "$proxy_reachable" "$IP_MODE" "$ip" "$ip_country" "$ip_cc" "$ip_asn" "$ip_isp" "$egress_class" \
-         "$TIMEZONE" "$TZ_NAME" "$(printf '%s\n' "${blocking[@]:-}")" "$(printf '%s\n' "${next[@]:-}")" <<'PY'
+         "$TIMEZONE" "$TZ_NAME" "$blocking_raw" "$next_raw" <<'PY'
 import json, sys
 (a_ok, a_ver, c_ok, c_ten, c_reg, c_fp, s_ok, s_path,
  px_env, px_up, m_mode, i_ip, i_ctry, i_cc, i_asn, i_isp, e_class,

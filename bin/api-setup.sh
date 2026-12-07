@@ -124,9 +124,14 @@ elif configured == "true" and authenticated == "false":
         "raw_error_first_line": (err.splitlines() or [""])[0][:200],
     }
 
+# ok 表示"这一步的目标达成了"：真调用验证通过才算 True。
+# --init 只生成了密钥、把上传公钥的活交给人工，属于这一阶段的正常结束，也算 True。
+# 配置存在但调用失败 → False，别让只看 ok 的 agent 误判成"密钥好了，往下走"。
+ok = (authenticated == "true") or (mode == "init" and handoff is not None)
+
 out = {
-    "ok": True,
-    "stage": "api_setup",
+    "ok": ok,
+    "stage": "api_ready" if authenticated == "true" else "api_setup",
     "mode": mode,
     "configured": configured == "true",
     "authenticated": authenticated == "true",

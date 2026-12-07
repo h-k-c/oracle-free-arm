@@ -13,6 +13,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 REFRESH=false
 [ "${1:-}" = "--refresh" ] && REFRESH=true
+# --refresh 要打 API，没装 CLI 的话静默返回旧 state 比报错更误导人
+$REFRESH && require_oci
 
 STAGE=$(state_get stage)
 REGION=$(state_get region)
@@ -34,9 +36,12 @@ det=f"{sc.get(\"ocpus\",\"\")}C/{sc.get(\"memoryInGBs\",\"\")}G" if sc else (d.g
 print(d.get("lifecycle-state",""), det.replace(" ",""))
 ')
 EOF
-    # 公网 IP
-    NEWIP=$(oci compute instance list-vnics --instance-id "$IID" --output json 2>/dev/null \
-      | python3 -c '
+    # 公网 IP —— 刚起来的实例 VNIC 可能还没分配好，重试几次比报空强
+    NEWIP=""
+    tries=0
+    while [ -z "$NEWIP" ] && [ "$tries" -lt 3 ]; do
+      NEWIP=$(oci compute instance list-vnics --instance-id "$IID" --output json 2>/dev/null \
+        | python3 -c '
 import json,sys
 try: d=json.load(sys.stdin)["data"]
 except Exception: print(""); raise SystemExit
@@ -45,6 +50,9 @@ for v in d:
     if ip: print(ip); break
 else: print("")
 ')
+      tries=$((tries + 1))
+      [ -z "$NEWIP" ] && [ "$tries" -lt 3 ] && sleep 5
+    done
     if [ -n "$NEWIP" ]; then
       IP="$NEWIP"
       state_set public_ip "$NEWIP"
