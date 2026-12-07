@@ -1,0 +1,16 @@
+# 复制到 ~/.oci/config 并填入自己的值
+# chmod 600 ~/.oci/config
+#
+# 各字段从哪来：
+#   user        → 控制台 → 我的概要信息 → OCID
+#   tenancy     → https://cloud.oracle.com/tenancy 页面上的 OCID
+#   fingerprint → 上传公钥后控制台显示，或用 openssl 本地算
+#   key_file    → 本地私钥绝对路径
+#   region      → 页面 URL 里的 region= 参数
+
+[DEFAULT]
+user=ocid1.user.oc1..REPLACE_ME
+fingerprint=REPLACE:ME:WITH:YOUR:FINGERPRINT
+key_file=/Users/REPLACE_ME/.oci/oci_api_key.pem
+tenancy=ocid1.tenancy.oc1..REPLACE_ME
+region=ap-singapore-2

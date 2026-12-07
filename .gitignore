@@ -1,0 +1,13 @@
+# 凭证 —— 绝对不要提交
+*.pem
+*.key
+*.p12
+*.log
+instance.id
+env.sh
+
+# 系统
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
